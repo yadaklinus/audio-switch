@@ -1,0 +1,19 @@
+[package]
+name = "audio-switch"
+version = "0.1.0"
+description = "A lightweight Windows audio output mirror"
+authors = ["you"]
+edition = "2021"
+
+[lib]
+name = "audio_switch_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+serde = { version = "1", features = ["derive"] }
+wasapi = "0.29"
+windows-core = "0.101"
