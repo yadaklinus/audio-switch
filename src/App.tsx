@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -8,6 +15,14 @@ type AudioDevice = {
   id: string;
   name: string;
   isDefault: boolean;
+};
+
+type AudioApp = {
+  processId: number;
+  name: string;
+  executable: string;
+  activeSessions: number;
+  routedDeviceId: string | null;
 };
 
 type MirrorStatus = {
@@ -24,6 +39,15 @@ const EMPTY_STATUS: MirrorStatus = {
   error: null,
 };
 const SAVED_TARGETS_KEY = "audio-switch-targets";
+const SAVED_THEME_KEY = "audio-switch-theme";
+
+type Theme = "light" | "dark";
+
+function readThemePreference(): Theme {
+  const saved = window.localStorage.getItem(SAVED_THEME_KEY);
+  if (saved === "light" || saved === "dark") return saved;
+  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
 
 function readSavedTargets(): string[] {
   try {
@@ -96,6 +120,111 @@ function SpeakerIcon() {
   );
 }
 
+function AppRoutingPanel({ devices }: { devices: AudioDevice[] }) {
+  const [apps, setApps] = useState<AudioApp[]>([]);
+  const [loadingApps, setLoadingApps] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [routingProcessId, setRoutingProcessId] = useState<number | null>(null);
+  const [routingError, setRoutingError] = useState("");
+
+  const refreshApps = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      const activeApps = await invoke<AudioApp[]>("list_active_audio_apps");
+      setApps(activeApps);
+      setRoutingError("");
+    } catch (reason) {
+      setRoutingError(String(reason));
+    } finally {
+      setLoadingApps(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshApps();
+  }, [refreshApps]);
+
+  async function routeApp(app: AudioApp, deviceId: string) {
+    setRoutingProcessId(app.processId);
+    setRoutingError("");
+    try {
+      await invoke("route_audio_app", {
+        processId: app.processId,
+        deviceId: deviceId || null,
+      });
+      await refreshApps();
+    } catch (reason) {
+      setRoutingError(String(reason));
+    } finally {
+      setRoutingProcessId(null);
+    }
+  }
+
+  return (
+    <section className="routing-section" aria-labelledby="routing-heading">
+      <div className="routing-heading">
+        <div>
+          <div className="section-kicker" id="routing-heading">Per-app output</div>
+          <div className="outputs-title">Choose where each app plays</div>
+        </div>
+        <button
+          className="refresh-button"
+          onClick={() => void refreshApps()}
+          disabled={refreshing}
+          title="Refresh active audio apps"
+          aria-label="Refresh active audio apps"
+        >
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M16 8a6 6 0 0 0-10.2-3L4 7m0-4v4h4m-4 5a6 6 0 0 0 10.2 3L16 13m0 4v-4h-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+      </div>
+
+      <p className="routing-note">
+        Windows applies saved routes when an app opens its audio stream. Some apps need to restart playback.
+      </p>
+
+      {routingError && <p className="error-message" role="alert">{routingError}</p>}
+
+      <div className="app-route-list">
+        {loadingApps ? (
+          <div className="routing-empty">Looking for apps playing audio…</div>
+        ) : apps.length === 0 ? (
+          <div className="routing-empty">
+            <span className="empty-title">No active audio apps</span>
+            <span>Start audio in an app, then refresh this list.</span>
+          </div>
+        ) : (
+          apps.map((app) => (
+            <div className="app-route-row" key={app.processId}>
+              <span className="device-icon"><SpeakerIcon /></span>
+              <span className="device-copy app-route-copy">
+                <span className="device-name">{app.name}</span>
+                <span className="device-detail">
+                  {app.activeSessions} active {app.activeSessions === 1 ? "session" : "sessions"}
+                </span>
+              </span>
+              <select
+                className="route-select"
+                aria-label={`Output for ${app.name}`}
+                value={app.routedDeviceId ?? ""}
+                disabled={routingProcessId !== null}
+                onChange={(event) => void routeApp(app, event.target.value)}
+              >
+                <option value="">System default</option>
+                {devices.map((device) => (
+                  <option key={device.id} value={device.id}>{device.name}</option>
+                ))}
+              </select>
+            </div>
+          ))
+        )}
+      </div>
+    </section>
+  );
+}
+
 function App() {
   const [devices, setDevices] = useState<AudioDevice[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -105,7 +234,15 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [panelMotionKey, setPanelMotionKey] = useState(0);
   const [isClosing, setIsClosing] = useState(false);
+  const [activeView, setActiveView] = useState<"mirror" | "apps">("mirror");
+  const [theme, setTheme] = useState<Theme>(readThemePreference);
+  const [themeNotice, setThemeNotice] = useState("");
   const closeTimer = useRef<number | null>(null);
+
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+  }, [theme]);
 
   const animateOpen = useCallback(() => {
     if (closeTimer.current !== null) {
@@ -229,6 +366,17 @@ function App() {
     }
   }
 
+  function toggleTheme() {
+    const nextTheme = theme === "light" ? "dark" : "light";
+    setTheme(nextTheme);
+    setThemeNotice("");
+    try {
+      window.localStorage.setItem(SAVED_THEME_KEY, nextTheme);
+    } catch (reason) {
+      setThemeNotice(`Theme changed, but couldn't be saved: ${String(reason)}`);
+    }
+  }
+
   return (
     <main
       key={panelMotionKey}
@@ -244,18 +392,60 @@ function App() {
             <span className="brand-caption">Audio routing</span>
           </div>
         </div>
-        <button
-          className="icon-button close-button"
-          onClick={animateClose}
-          aria-label="Hide Audio Switch"
-          title="Hide"
-        >
-          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
-            <path d="m5 5 10 10M15 5 5 15" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-          </svg>
-        </button>
+        <div className="header-actions">
+          <button
+            className="icon-button theme-toggle"
+            onClick={toggleTheme}
+            aria-label={`Switch to ${theme === "light" ? "dark" : "light"} mode`}
+            aria-pressed={theme === "dark"}
+            title={`Switch to ${theme === "light" ? "dark" : "light"} mode`}
+          >
+            {theme === "light" ? (
+              <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M16.2 12.8A7 7 0 0 1 7.2 3.8a7 7 0 1 0 9 9Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <circle cx="10" cy="10" r="3.2" stroke="currentColor" strokeWidth="1.5" />
+                <path d="M10 2v1.5m0 13V18m8-8h-1.5m-13 0H2m13.66-5.66-1.06 1.06M5.4 14.6l-1.06 1.06m11.32 0-1.06-1.06M5.4 5.4 4.34 4.34" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            )}
+          </button>
+          <button
+            className="icon-button close-button"
+            onClick={animateClose}
+            aria-label="Hide Audio Switch"
+            title="Hide"
+          >
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="m5 5 10 10M15 5 5 15" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+            </svg>
+          </button>
+        </div>
       </header>
 
+      <nav className="view-tabs" aria-label="Audio controls">
+        <button
+          className={`view-tab${activeView === "mirror" ? " view-tab-active" : ""}`}
+          aria-current={activeView === "mirror" ? "page" : undefined}
+          onClick={() => setActiveView("mirror")}
+        >
+          Mirror outputs
+        </button>
+        <button
+          className={`view-tab${activeView === "apps" ? " view-tab-active" : ""}`}
+          aria-current={activeView === "apps" ? "page" : undefined}
+          onClick={() => setActiveView("apps")}
+        >
+          Route apps
+        </button>
+      </nav>
+      {themeNotice && <p className="theme-notice" role="status">{themeNotice}</p>}
+
+      {activeView === "apps" ? (
+        <AppRoutingPanel devices={devices} />
+      ) : (
+        <>
       <section className="source-section" aria-labelledby="source-heading">
         <div className="section-kicker" id="source-heading">Default output</div>
         {loading ? (
@@ -384,6 +574,8 @@ function App() {
       <footer className="widget-footer">
         Bluetooth devices may have a short audio delay.
       </footer>
+        </>
+      )}
     </main>
   );
 }

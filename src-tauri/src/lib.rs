@@ -1,4 +1,5 @@
 mod audio;
+mod routing;
 
 use audio::{AudioDevice, AudioManager, MirrorStatus};
 use std::time::Duration;
@@ -30,6 +31,16 @@ fn start_mirroring(target_ids: Vec<String>, audio: State<'_, AudioManager>) -> R
 #[tauri::command]
 fn stop_mirroring(audio: State<'_, AudioManager>) -> Result<(), String> {
     audio.stop()
+}
+
+#[tauri::command]
+fn list_active_audio_apps() -> Result<Vec<routing::AudioApp>, String> {
+    routing::list_active_apps()
+}
+
+#[tauri::command]
+fn route_audio_app(process_id: u32, device_id: Option<String>) -> Result<(), String> {
+    routing::set_app_output(process_id, device_id)
 }
 
 #[tauri::command]
@@ -223,6 +234,8 @@ pub fn run() {
             get_mirror_status,
             start_mirroring,
             stop_mirroring,
+            list_active_audio_apps,
+            route_audio_app,
             hide_panel
         ])
         .run(tauri::generate_context!())
